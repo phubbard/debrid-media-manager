@@ -70,3 +70,5 @@ credentials.txt
 
 AGENTS.md
 CLAUDE.md
+# Zurg config (contains RD API token)
+zurg/config.yml
