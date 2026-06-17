@@ -118,10 +118,12 @@ const nextConfig = {
 	publicRuntimeConfig: {
 		// Will be available on both server and client
 		externalSearchApiHostname: process.env.EXTERNAL_SEARCH_API_HOSTNAME,
-		// Cloudflare Worker anticors proxy (unauthenticated RD endpoints)
-		proxy: 'https://anticors.debridmediamanager.com/anticors?url=',
-		// Self-hosted anticors for authenticated RD endpoints (no rate limiting with API key)
-		authProxy: 'https://#num#.cors.debridmediamanager.com/api/anticors?url=',
+		// anticors proxy for unauthenticated RD endpoints (RD device-code/credentials).
+		// Self-host default routes through this app's own /api/anticors — same-origin, no CORS.
+		// Override with RD_PROXY to use a hosted CORS worker.
+		proxy: process.env.RD_PROXY || '/api/anticors?url=',
+		// anticors proxy for authenticated RD endpoints. Same local default; override with RD_AUTH_PROXY.
+		authProxy: process.env.RD_AUTH_PROXY || '/api/anticors?url=',
 		realDebridHostname: 'https://app.real-debrid.com',
 		realDebridClientId: 'X245A4XAIBGVM',
 		allDebridHostname: 'https://api.alldebrid.com',

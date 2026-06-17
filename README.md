@@ -1,90 +1,65 @@
 ![DMM Logo](./dmm-logo.svg)
 
-# Debrid Media Manager
+# Debrid Media Manager — self-hosting fork
 
-Start building your media library with truly unlimited storage size!
+A self-hosting-focused fork of [Debrid Media Manager](https://github.com/debridmediamanager/debrid-media-manager) (DMM) — the free, open-source web app for building a movie/TV library on a Debrid service (Real-Debrid, AllDebrid, TorBox) with effectively unlimited storage.
 
-## What is this?
+Upstream is built for a multi-node **Docker Swarm** deployment with an **external database** and the maintainer's **hosted helper services**. This fork makes DMM run as a **single, self-contained stack on one box** (it runs on a Raspberry Pi 5 / arm64). For the full feature tour and project background, see the [upstream README](https://github.com/debridmediamanager/debrid-media-manager) and [debridmediamanager.com](https://debridmediamanager.com/).
 
-Do you want a movie and TV show library that has unlimited size? Consider using a Debrid service, like Real-Debrid, AllDebrid, or TorBox. These services work like a shared storage space for downloading torrents. You can download as much as you want without worrying about storage limits, because the files are shared among all users. You only "own" the file when you download it to your account.
+## What this fork changes (and why)
 
-These Debrid services also offer a WebDAV interface that lets you mount your library as a network drive. You can connect it to media players like [Infuse](https://firecore.com/infuse) (Mac, iPhone, Apple TV, iPad) or media server software like Plex, Emby, or Jellyfin. This way, your media library can be accessed and played from anywhere!
+| Change | Why |
+|---|---|
+| **Bundled MariaDB** in `docker-compose.yml` (service `db`, on a `db_data` volume); `web` gets `DATABASE_URL` pointed at it | Self-contained single-node install — no external database to provision. Prisma's `mysql` provider drives MariaDB unchanged, fulltext/`SOUNDEX` and all. |
+| **Plain `docker compose`** instead of `docker stack deploy`; `web` trimmed **4 → 1 replica** and gated on the DB being healthy | Swarm's multi-replica model is overkill for one user. One replica + health-gated startup is simpler and boots cleanly the first time. |
+| **Login proxy routed through the app's own `/api/anticors`** (`next.config.js`, overridable via `RD_PROXY` / `RD_AUTH_PROXY`) | Upstream sends Real-Debrid/AllDebrid/TorBox auth through a hosted CORS proxy that only allow-lists `localhost` and `debridmediamanager.com`. Served from any other origin, the browser blocks it and **the login page renders blank**. Pointing at the same-origin `/api/anticors` removes the CORS check entirely. |
+| **DB published on `127.0.0.1:3306`** (loopback only) | Run `prisma db push` and inspect the DB from the host without exposing it to the network. |
+| **Optional [Zurg](https://github.com/debridmediamanager/zurg-testing) sidecar** (`zurg/`) serving your RD library as **WebDAV** on `127.0.0.1:9999` | Play your library in [Infuse](https://firecore.com/infuse) / Plex / Jellyfin. Localhost-bound by design — add auth + TLS before exposing it. |
 
-[Debrid Media Manager](https://debridmediamanager.com/) is a **free** and open source web app that makes it easy to download movies and TV shows directly to your Debrid library. Build and curate your media collection without ever worrying about storage limits.
+## Quick start (single node)
 
-## Features
-
-This builds on top of the amazing service brought by [Real-Debrid](https://real-debrid.com/?id=11137529), [AllDebrid](https://alldebrid.com/?uid=1kk5i&lang=en), and [TorBox](https://torbox.app/subscription?referral=74ffa560-7381-4a18-adb1-cef97378c670).
-
-### Library management
-
-See all your torrents in one page, sort them by name, size, status, or date added. It groups torrents by title and helps you delete duplicates. It can show you failed or slow downloads and delete them.
-
-### Torrent search
-
-Add content to your library by searching for torrents. It detects what you already have downloaded and currently downloading in your library.
-
-### Movie and TV show info pages
-
-Browse detailed information about movies and TV shows including cast, crew, trailers, and related content. View comprehensive person filmography pages to explore an actor's or director's complete work.
-
-### Stremio integration
-
-Use DMM as a Stremio addon to stream your debrid library directly through Stremio. Includes a Cast addon for sharing your library streams.
-
-### Trakt integration
-
-Sync with your Trakt watchlist, collection, and custom lists to easily add content to your library.
-
-### Share your library and mirror other libraries
-
-Share your whole collection or select specific items. Head over to [r/debridmediamanager](https://www.reddit.com/r/debridmediamanager/) to see other people's media collections and easily mirror their content to yours.
-
-## Setup
-
-1. Have a MySQL database ready
-2. Clone this repository
-3. Create your local env file: `cp .env.example .env.local` and fill in the details
-4. Fill in required settings in `.env.local`:
-    - `DATABASE_URL` - Your MySQL connection string
-5. (Optional) Configure additional integrations in `.env.local`:
-    - `TMDB_KEY`, `OMDB_KEY`, `MDBLIST_KEY` - For enhanced movie/show metadata
-    - `TRAKT_CLIENT_ID` and `TRAKT_CLIENT_SECRET` - For Trakt integration
-    - `PROXY` - SOCKS5 proxy for stream proxying (e.g. `localhost:9050`)
-    - See `.env.example` for all available options
-6. Install the dependencies: `npm install`
-7. Run the app: `npm run dev` (development) or `npm run build && npm run start` (production)
-8. Head to `http://localhost:3000`
-
-### Docker
+Requires Docker + the Compose plugin.
 
 ```bash
-cp .env.example .env.local
-# Fill in your settings in .env.local
-docker swarm init
-docker stack deploy -c docker-compose.yml dmm
+cp .env.example .env.local          # set DMM_ORIGIN, salts, optional API keys
+# DATABASE_URL is injected by docker-compose (points at the bundled db) — leave it.
+
+# Build the app image (BuildKit required: the Dockerfile uses cache mounts)
+DOCKER_BUILDKIT=1 docker build -t dmm-prod:latest .
+
+# Start db + redis + tor + web
+docker compose up -d
 ```
 
-The website will be accessible at `http://localhost:3000`
+Then provision the schema (below) and open `http://localhost:3000`. Put a reverse proxy (e.g. Caddy) in front for a domain + HTTPS.
 
-## FAQ
+### Provisioning the database — use `db push`, not `migrate deploy`
 
-### I just don't know where to start or why do I need this?
+The Prisma migrations in `prisma/migrations/` are **incremental-only**: they assume the base tables already exist, so `prisma migrate deploy` fails on a fresh database. Create the full schema in one shot instead:
 
-[Read the guide here](https://docs.google.com/document/d/13enrfVXcGEEd0Yqb0PBTpGYrIvQpSfeIaAMZ_LiBDzM/edit).
+```bash
+npm install                          # needs Node 18+
+DATABASE_URL='mysql://dmm:dmm@127.0.0.1:3306/dmm' npx prisma db push
+```
 
-### But with Kodi and FEN and Stremio being available, why would I ever need this?
+> The `imdb_*` tables are large external IMDB dumps not created by migrations — title search falls back to TMDB/OMDB/MDBList (set those keys in `.env.local`) until they're loaded.
 
-If you want some level of curation on your library. I personally prefer watching only 100+ GB remux releases. Don't ask me about -arr apps and/or Usenet. I also came from that setup and found it too time consuming to maintain.
+## Optional: Zurg → WebDAV for Infuse
 
-### How does it monitor what's in your library?
+[Zurg](https://github.com/debridmediamanager/zurg-testing) presents your Real-Debrid library as a WebDAV share that Infuse (and Plex/Jellyfin) can read.
 
-It doesn't do any sort of monitoring. It gets that information when you open the Library page and caches it in your browser's local storage.
+1. Put your **private** RD API token (from <https://real-debrid.com/apitoken>) into `zurg/config.yml` — that file is gitignored, so the token is never committed.
+2. `docker compose up -d --build zurg`
+3. Point your player at the WebDAV endpoint. Zurg serves `/dav/` and an Infuse-optimized `/infuse/`.
 
-### When I share my library, is it linked to my account's identity?
+Zurg is bound to `127.0.0.1:9999`. To reach it from another device, front it with a reverse proxy that adds **auth + TLS** (or enable Zurg's built-in `username`/`password` in `zurg/config.yml`). Don't expose an unauthenticated WebDAV of your whole library.
 
-No. It's completely anonymous. What's shared are 3 things: filename, magnet hash, file size. It's not even stored in any database. The data is compressed and stored in the URL. A "webpage" is then created over at https://hashlists.debridmediamanager.com that loads this list of magnet hashes.
+## Security
 
-## License
+This stack assumes you terminate access behind a reverse proxy. Bind service ports to `127.0.0.1` and put authenticated TLS in front before anything is reachable off-box. The bundled DB password (`dmm`/`dmm`) is a local default — change it (and `DATABASE_URL`) if the host isn't trusted.
 
-This project is licensed under the [AGPL-3.0](LICENSE).
+## Upstream & license
+
+Fork of [debridmediamanager/debrid-media-manager](https://github.com/debridmediamanager/debrid-media-manager). All credit for DMM goes to the upstream authors, and to the [Real-Debrid](https://real-debrid.com/), [AllDebrid](https://alldebrid.com/), and [TorBox](https://torbox.app/) services it builds on.
+
+Licensed under [AGPL-3.0](LICENSE), same as upstream. Per the AGPL's network clause: if you run a modified version as a network service, you must make your source available to its users.
